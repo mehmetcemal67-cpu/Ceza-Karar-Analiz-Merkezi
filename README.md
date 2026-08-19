@@ -1,50 +1,38 @@
-# ⚖️ Ceza Kararı Analiz Merkezi
+# ⚖️ Ceza Kararı Analiz Merkezi V2
 
-Yargıtay / UYAP karar metinlerini analiz etmek için hazırlanmış Streamlit çalışma alanı.
+Yargıtay / UYAP ceza kararlarını analiz etmek, karşılaştırmak ve raporlamak için Streamlit çalışma alanı.
 
-## Özellikler
+## V2 Özellikleri
 
-- Karar metnini doğrudan yapıştırma
-- PDF, DOCX ve TXT yükleme
-- Daire / Kurul, Esas No, Karar No ve tarih tespiti
-- TCK / CMK madde çıkarımı
+- Tek karar analizi
+- PDF / DOCX / TXT yükleme
+- Daire / Esas / Karar / Tarih çıkarımı
+- TCK / CMK madde haritası
 - Hukukî kavram tespiti
 - Karar sonucu analizi
-- Kısa özet
-- Hukukî sorun / uyuşmazlık cümlelerinin tespiti
-- Karar metninde önemli kavramların vurgulanması
-- Word analiz raporu indirme
-- TXT indirme
+- Lehe / aleyhe yön analizi
+- Gerekçe ayrıştırma
+- Karşı oy / muhalefet şerhi tespiti
+- İçtihat önem puanı
+- Karar sepeti
+- 2–10 karar karşılaştırma
+- İçtihat çizgisi
+- Arşiv içi arama ve filtreleme
+- Kullanıcı notu ve etiketler
+- Tek karar Word raporu
+- Toplu Word içtihat raporu
 
-## Yerelde çalıştırma
+## Yerelde Çalıştırma
 
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Streamlit Community Cloud'a yükleme
+## Streamlit Community Cloud
 
-1. GitHub'da yeni bir repository oluşturun.
-2. Bu klasördeki tüm dosyaları repository kök dizinine yükleyin.
-3. Streamlit Community Cloud'da **Create app** seçin.
-4. Repository'nizi seçin.
-5. Branch: `main`
-6. Main file path: `app.py`
-7. Deploy'a basın.
+- Repository: GitHub repo'nuz
+- Branch: `main`
+- Main file path: `app.py`
 
-## GitHub klasör yapısı
-
-```text
-ceza-karari-analiz-merkezi/
-├── app.py
-├── requirements.txt
-├── README.md
-├── .gitignore
-└── .streamlit/
-    └── config.toml
-```
-
-## Not
-
-Bu sürüm harici bir yapay zekâ API'si gerektirmez. Analiz ve özetleme yerel kurallarla yapılır.
+Bu sürüm harici AI API anahtarı gerektirmez.

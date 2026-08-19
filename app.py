@@ -1,44 +1,134 @@
-import io, re, html
-from collections import Counter
+import io
+import re
+import html
+from collections import Counter, defaultdict
+from datetime import datetime
 
+import pandas as pd
 import streamlit as st
 from docx import Document
 from docx.shared import Pt
 from pypdf import PdfReader
 
-st.set_page_config(page_title="Ceza Kararı Analiz Merkezi", page_icon="⚖️", layout="wide")
+
+# ============================================================
+# ⚖️ CEZA KARARI ANALİZ MERKEZİ V2
+# ============================================================
+
+st.set_page_config(
+    page_title="Ceza Kararı Analiz Merkezi V2",
+    page_icon="⚖️",
+    layout="wide",
+)
+
+# ============================================================
+# HUKUKİ KAVRAM / MADDE HARİTASI
+# ============================================================
+
+ARTICLE_MAP = {
+    "TCK 21": "Kast / Olası Kast",
+    "TCK 22": "Taksir / Bilinçli Taksir",
+    "TCK 25": "Meşru Savunma ve Zorunluluk Hali",
+    "TCK 27": "Sınırın Aşılması",
+    "TCK 29": "Haksız Tahrik",
+    "TCK 31": "Yaş Küçüklüğü",
+    "TCK 32": "Akıl Hastalığı",
+    "TCK 35": "Teşebbüs",
+    "TCK 37": "Faillik",
+    "TCK 38": "Azmettirme",
+    "TCK 39": "Yardım Etme",
+    "TCK 43": "Zincirleme Suç",
+    "TCK 50": "Kısa Süreli Hapis Cezasına Seçenek Yaptırımlar",
+    "TCK 51": "Hapis Cezasının Ertelenmesi",
+    "TCK 53": "Belli Hakları Kullanmaktan Yoksun Bırakılma",
+    "TCK 58": "Tekerrür",
+    "TCK 61": "Cezanın Belirlenmesi",
+    "TCK 62": "Takdiri İndirim",
+    "TCK 81": "Kasten Öldürme",
+    "TCK 82": "Nitelikli Kasten Öldürme",
+    "TCK 85": "Taksirle Öldürme",
+    "TCK 86": "Kasten Yaralama",
+    "TCK 87": "Neticesi Sebebiyle Ağırlaşmış Yaralama",
+    "TCK 89": "Taksirle Yaralama",
+    "TCK 102": "Cinsel Saldırı",
+    "TCK 103": "Çocuğun Cinsel İstismarı",
+    "TCK 106": "Tehdit",
+    "TCK 109": "Kişiyi Hürriyetinden Yoksun Kılma",
+    "TCK 125": "Hakaret",
+    "TCK 141": "Hırsızlık",
+    "TCK 142": "Nitelikli Hırsızlık",
+    "TCK 148": "Yağma",
+    "TCK 149": "Nitelikli Yağma",
+    "TCK 157": "Dolandırıcılık",
+    "TCK 158": "Nitelikli Dolandırıcılık",
+    "TCK 188": "Uyuşturucu veya Uyarıcı Madde İmal ve Ticareti",
+    "TCK 191": "Kullanmak İçin Uyuşturucu Bulundurma / Kullanma",
+    "TCK 204": "Resmî Belgede Sahtecilik",
+    "TCK 220": "Suç İşlemek Amacıyla Örgüt Kurma",
+    "TCK 247": "Zimmet",
+    "TCK 252": "Rüşvet",
+    "TCK 257": "Görevi Kötüye Kullanma",
+    "CMK 100": "Tutuklama Nedenleri",
+    "CMK 109": "Adli Kontrol",
+    "CMK 116": "Arama",
+    "CMK 119": "Arama Kararı",
+    "CMK 127": "Elkoyma",
+    "CMK 135": "İletişimin Tespiti, Dinlenmesi ve Kayda Alınması",
+    "CMK 206": "Delillerin Ortaya Konulması / Reddi",
+    "CMK 217": "Delilleri Takdir Yetkisi ve Hukuka Uygun Delil",
+    "CMK 223": "Hüküm Türleri",
+    "CMK 230": "Hükmün Gerekçesi",
+    "CMK 272": "İstinaf",
+    "CMK 286": "Temyiz",
+    "CMK 289": "Hukuka Kesin Aykırılık Halleri",
+}
 
 LEGAL_CONCEPTS = {
     "Haksız Tahrik": ["haksız tahrik", "tahrik indirimi", "TCK 29", "hiddet", "şiddetli elem"],
     "Meşru Savunma": ["meşru savunma", "meşru müdafaa", "TCK 25", "haksız saldırı"],
-    "Olası Kast": ["olası kast", "TCK 21"],
-    "Bilinçli Taksir": ["bilinçli taksir", "TCK 22"],
+    "Olası Kast": ["olası kast", "TCK 21", "kabullenme", "neticeyi öngörme"],
+    "Bilinçli Taksir": ["bilinçli taksir", "TCK 22", "öngörülen neticeyi istememe"],
     "Kasten Öldürme": ["kasten öldürme", "TCK 81", "TCK 82"],
     "Kasten Yaralama": ["kasten yaralama", "TCK 86", "TCK 87"],
     "Hakaret": ["hakaret", "TCK 125"],
     "Tehdit": ["tehdit", "TCK 106"],
     "Dolandırıcılık": ["dolandırıcılık", "TCK 157", "TCK 158"],
+    "Yağma": ["yağma", "TCK 148", "TCK 149"],
+    "Hırsızlık": ["hırsızlık", "TCK 141", "TCK 142"],
     "Uyuşturucu Ticareti": ["uyuşturucu madde ticareti", "TCK 188"],
+    "Uyuşturucu Kullanma": ["kullanmak için uyuşturucu", "TCK 191"],
+    "Görevi Kötüye Kullanma": ["görevi kötüye kullanma", "TCK 257"],
+    "Zimmet": ["zimmet", "TCK 247"],
+    "Rüşvet": ["rüşvet", "TCK 252"],
+    "Suç Örgütü": ["suç işlemek amacıyla örgüt", "örgüt üyeliği", "TCK 220"],
     "Hukuka Aykırı Delil": ["hukuka aykırı delil", "CMK 206", "CMK 217", "yasak delil"],
     "Tutuklama": ["tutuklama", "CMK 100", "kuvvetli suç şüphesi"],
-    "Şüpheden Sanık Yararlanır": ["şüpheden sanık yararlanır", "in dubio pro reo", "her türlü şüpheden uzak"],
+    "Şüpheden Sanık Yararlanır": ["şüpheden sanık yararlanır", "in dubio pro reo", "her türlü şüpheden uzak", "kesin ve inandırıcı delil"],
 }
 
 RESULT_PATTERNS = {
     "Düzeltilerek Onama": [r"düzeltilerek onan", r"düzeltilmek suretiyle onan"],
-    "Bozma": [r"\bbozulmasına\b", r"\bbozma\b"],
-    "Onama": [r"\bonanmasına\b", r"\bonama\b"],
+    "Bozma": [r"\bbozulmasına\b", r"\bbozma\b", r"\bbozulması\b"],
+    "Onama": [r"\bonanmasına\b", r"\bonama\b", r"\bonanması\b"],
     "Beraat": [r"\bberaat\b", r"\bberaatine\b"],
     "Mahkûmiyet": [r"\bmahk[ûu]miyet\b", r"\bmahk[ûu]miyetine\b"],
     "Düşme": [r"\bdüşmesine\b", r"\bdavanın düşmesi\b"],
     "Red": [r"\breddine\b", r"\btemyiz isteminin reddi\b"],
 }
 
+# ============================================================
+# TEMEL YARDIMCILAR
+# ============================================================
+
 def clean(text):
     text = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+def safe_key(text):
+    text = re.sub(r"[^A-Za-z0-9ÇĞİÖŞÜçğıöşü_-]+", "_", str(text or ""))
+    return text[:120]
 
 def read_upload(uploaded):
     if uploaded is None:
@@ -63,32 +153,64 @@ def read_upload(uploaded):
 
     return ""
 
+def first_match(sample, patterns):
+    for p in patterns:
+        m = re.search(p, sample, re.I)
+        if m:
+            return m.group(1).strip()
+    return ""
+
+# ============================================================
+# METADATA
+# ============================================================
+
 def metadata(text):
-    sample = text[:12000]
-
-    def first(patterns):
-        for p in patterns:
-            m = re.search(p, sample, re.I)
-            if m:
-                return m.group(1).strip()
-        return ""
-
+    sample = text[:15000]
     return {
-        "daire": first([r"((?:Ceza Genel Kurulu|\d{1,2}\.\s*Ceza Dairesi))"]),
-        "esas": first([r"Esas\s*(?:No|Sayısı|Numarası)?\s*[:\-]?\s*(\d{4}/\d+)",
-                       r"\bE\.\s*(\d{4}/\d+)", r"\b(\d{4}/\d+)\s*E\."]),
-        "karar": first([r"Karar\s*(?:No|Sayısı|Numarası)?\s*[:\-]?\s*(\d{4}/\d+)",
-                        r"\bK\.\s*(\d{4}/\d+)", r"\b(\d{4}/\d+)\s*K\."]),
-        "tarih": first([r"Karar\s*Tarihi\s*[:\-]?\s*(\d{1,2}[./]\d{1,2}[./]\d{4})",
-                        r"\b(\d{1,2}[./]\d{1,2}[./]\d{4})\b"]),
+        "daire": first_match(sample, [
+            r"((?:Ceza Genel Kurulu|\d{1,2}\.\s*Ceza Dairesi))",
+            r"((?:Hukuk Genel Kurulu|\d{1,2}\.\s*Hukuk Dairesi))",
+        ]),
+        "esas": first_match(sample, [
+            r"Esas\s*(?:No|Sayısı|Numarası)?\s*[:\-]?\s*(\d{4}/\d+)",
+            r"\bE\.\s*(\d{4}/\d+)",
+            r"\b(\d{4}/\d+)\s*E\.",
+        ]),
+        "karar": first_match(sample, [
+            r"Karar\s*(?:No|Sayısı|Numarası)?\s*[:\-]?\s*(\d{4}/\d+)",
+            r"\bK\.\s*(\d{4}/\d+)",
+            r"\b(\d{4}/\d+)\s*K\.",
+        ]),
+        "tarih": first_match(sample, [
+            r"Karar\s*Tarihi\s*[:\-]?\s*(\d{1,2}[./]\d{1,2}[./]\d{4})",
+            r"\b(\d{1,2}[./]\d{1,2}[./]\d{4})\b",
+        ]),
     }
+
+def decision_year(meta):
+    for source in (meta.get("tarih"), meta.get("karar"), meta.get("esas")):
+        m = re.search(r"(19|20)\d{2}", str(source or ""))
+        if m:
+            return int(m.group(0))
+    return None
+
+# ============================================================
+# MADDE / KAVRAM / SONUÇ
+# ============================================================
 
 def articles(text):
     found = []
     for code in ("TCK", "CMK"):
-        for m in re.finditer(rf"\b{code}\s*(?:m\.?|madde)?\s*(\d{{1,3}}(?:/\d+)?)", text, re.I):
+        for m in re.finditer(
+            rf"\b{code}\s*(?:m\.?|madde)?\s*(\d{{1,3}}(?:/\d+)?)",
+            text,
+            re.I
+        ):
             found.append(f"{code} {m.group(1)}")
     return list(dict.fromkeys(found))
+
+def article_map(arts):
+    return [(a, ARTICLE_MAP.get(a, "Madde açıklaması tanımlı değil")) for a in arts]
 
 def concepts(text):
     low = text.lower()
@@ -96,12 +218,12 @@ def concepts(text):
     for label, terms in LEGAL_CONCEPTS.items():
         hits = [t for t in terms if t.lower() in low]
         if hits:
-            out.append((label, hits))
-    out.sort(key=lambda x: len(x[1]), reverse=True)
+            out.append({"kavram": label, "eslesen": hits, "skor": len(hits)})
+    out.sort(key=lambda x: x["skor"], reverse=True)
     return out
 
 def decision_result(text):
-    tail = text[-15000:]
+    tail = text[-18000:]
     scored = []
     for label, pats in RESULT_PATTERNS.items():
         count = sum(len(re.findall(p, tail, re.I)) for p in pats)
@@ -113,239 +235,1081 @@ def decision_result(text):
     count, label = scored[0]
     return label, ("Yüksek" if count >= 2 else "Orta")
 
+# ============================================================
+# LEHE / ALEYHE
+# ============================================================
+
+def favorable_analysis(text, result):
+    low_tail = text[-18000:].lower()
+
+    lehe_markers = [
+        "beraat", "bozulmasına", "cezanın kaldırılması", "cezanın azaltılması",
+        "haksız tahrik", "takdiri indirim", "lehe", "sanık yararına",
+        "hükmün bozulması", "mahkumiyet hükmünün bozulması", "mahkûmiyet hükmünün bozulması",
+    ]
+    aleyhe_markers = [
+        "onanmasına", "mahkûmiyet", "mahkumiyet", "cezanın artırılması",
+        "aleyhe", "sanık aleyhine", "beraat hükmünün bozulması",
+    ]
+
+    lehe = sum(low_tail.count(x) for x in lehe_markers)
+    aleyhe = sum(low_tail.count(x) for x in aleyhe_markers)
+
+    if result == "Beraat":
+        lehe += 5
+    elif result == "Onama":
+        aleyhe += 2
+    elif result == "Bozma":
+        # Bozmanın yönü her zaman sanık lehine değildir; nötr bonus yok.
+        pass
+
+    if lehe >= aleyhe + 2:
+        direction = "Sanık Lehine Eğilim"
+    elif aleyhe >= lehe + 2:
+        direction = "Sanık Aleyhine Eğilim"
+    else:
+        direction = "Yön Net Değil / Karma"
+
+    return {
+        "yon": direction,
+        "lehe_skor": lehe,
+        "aleyhe_skor": aleyhe,
+        "not": "Bu sınıflandırma metindeki sonuç ve anahtar ifadeler üzerinden heuristik olarak üretilir."
+    }
+
+# ============================================================
+# CÜMLE / ÖZET / UYUŞMAZLIK
+# ============================================================
+
 def sentences(text):
-    return [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ])", clean(text))
-            if 40 <= len(s.strip()) <= 1200]
+    return [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+(?=[A-ZÇĞİÖŞÜ])", clean(text))
+        if 40 <= len(s.strip()) <= 1400
+    ]
 
 def summary(text, n=7):
     sents = sentences(text)
     if not sents:
         return []
 
-    legal = ["sanık", "mağdur", "mahkeme", "yargıtay", "temyiz", "bozma", "onama",
-             "beraat", "mahkûmiyet", "tck", "cmk", "delil", "kast", "tahrik",
-             "savunma", "suç", "ceza", "hüküm", "gerekçe"]
+    legal = [
+        "sanık", "mağdur", "katılan", "mahkeme", "yargıtay", "temyiz",
+        "bozma", "onama", "beraat", "mahkûmiyet", "mahkumiyet",
+        "tck", "cmk", "delil", "kast", "tahrik", "savunma",
+        "suç", "ceza", "hüküm", "gerekçe", "uyuşmazlık"
+    ]
 
     freq = Counter(re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü]{4,}", text.lower()))
-    top = {w for w, _ in freq.most_common(40)}
+    top = {w for w, _ in freq.most_common(45)}
     scored = []
 
     for i, s in enumerate(sents):
         low = s.lower()
         score = sum(2 for k in legal if k in low)
         score += len(set(re.findall(r"[A-Za-zÇĞİÖŞÜçğıöşü]{4,}", low)) & top) * .1
-        if i >= len(sents) * .75:
-            score += 2
+
+        if i >= len(sents) * .72:
+            score += 2.2
+
         if re.search(r"\b(bozulmasına|onanmasına|beraat|mahk[ûu]miyet|reddine)\b", low):
             score += 5
+
         scored.append((score, i, s))
 
     best = sorted(scored, reverse=True)[:n]
     return [x[2] for x in sorted(best, key=lambda x: x[1])]
 
 def issues(text):
-    keys = ["uyuşmazlık", "çözülmesi gereken", "hukuki sorun", "hukukî sorun",
-            "değerlendirilmesi gereken", "tartışılması gereken", "itirazın konusu"]
+    keys = [
+        "uyuşmazlık", "çözülmesi gereken", "hukuki sorun", "hukukî sorun",
+        "değerlendirilmesi gereken", "tartışılması gereken",
+        "itirazın konusu", "temyiz nedenleri", "uyuşmazlık konusu"
+    ]
     out = []
     for s in sentences(text):
         if any(k in s.lower() for k in keys):
             out.append(s)
-        if len(out) >= 5:
+        if len(out) >= 6:
             break
     return out
 
+# ============================================================
+# GEREKÇE AYRIŞTIRMA
+# ============================================================
+
+def reasoning_sections(text):
+    sents = sentences(text)
+
+    buckets = {
+        "Olay / Maddi Vakıa": [],
+        "Yerel Mahkeme Yaklaşımı": [],
+        "Yargıtay Değerlendirmesi": [],
+        "Sonuç / Hüküm": [],
+    }
+
+    event_terms = [
+        "olay günü", "olay tarihinde", "sanığın", "mağdurun", "katılanın",
+        "eylem", "fiil", "iddianame", "iddia"
+    ]
+    local_terms = [
+        "yerel mahkeme", "ilk derece", "mahkemece", "mahkemenin",
+        "hüküm kurul", "mahkûmiyet kararı", "beraat kararı"
+    ]
+    yargitay_terms = [
+        "yargıtay", "dairemizce", "ceza genel kurulu", "temyiz",
+        "inceleme", "değerlendirildi", "kabul edilmelidir", "isabet"
+    ]
+    result_terms = [
+        "bozulmasına", "onanmasına", "beraat", "mahkûmiyet",
+        "reddine", "düşmesine", "oybirliği", "oy çokluğu", "sonuç"
+    ]
+
+    for s in sents:
+        low = s.lower()
+
+        if any(k in low for k in result_terms):
+            buckets["Sonuç / Hüküm"].append(s)
+        elif any(k in low for k in local_terms):
+            buckets["Yerel Mahkeme Yaklaşımı"].append(s)
+        elif any(k in low for k in yargitay_terms):
+            buckets["Yargıtay Değerlendirmesi"].append(s)
+        elif any(k in low for k in event_terms):
+            buckets["Olay / Maddi Vakıa"].append(s)
+
+    for key in buckets:
+        buckets[key] = buckets[key][:6]
+
+    return buckets
+
+# ============================================================
+# KARŞI OY
+# ============================================================
+
+def dissent_analysis(text):
+    patterns = [
+        r"karşı\s*oy",
+        r"karşıoy",
+        r"muhalefet\s*şerhi",
+        r"muhalif\s*kal",
+        r"çoğunluk\s*görüşüne\s*katılm",
+        r"oyçokluğuyla",
+        r"oy çokluğuyla",
+    ]
+
+    found = any(re.search(p, text, re.I) for p in patterns)
+
+    excerpts = []
+    if found:
+        sents = sentences(text)
+        for s in sents:
+            low = s.lower()
+            if any(re.search(p, low, re.I) for p in patterns):
+                excerpts.append(s)
+            if len(excerpts) >= 5:
+                break
+
+    return {
+        "var": found,
+        "ozet": excerpts
+    }
+
+# ============================================================
+# EMSAL ÖNEM PUANI
+# ============================================================
+
+def precedent_score(meta, text, cons, arts, dissent):
+    score = 40
+    reasons = []
+
+    chamber = (meta.get("daire") or "").lower()
+
+    if "ceza genel kurulu" in chamber:
+        score += 25
+        reasons.append("Ceza Genel Kurulu kararı (+25)")
+    elif "ceza dairesi" in chamber:
+        score += 10
+        reasons.append("Yargıtay Ceza Dairesi kararı (+10)")
+
+    year = decision_year(meta)
+    if year:
+        current_year = datetime.now().year
+        age = current_year - year
+
+        if age <= 3:
+            score += 12
+            reasons.append("Çok güncel karar (+12)")
+        elif age <= 7:
+            score += 8
+            reasons.append("Güncel sayılabilecek karar (+8)")
+        elif age <= 12:
+            score += 4
+            reasons.append("Görece yakın tarihli karar (+4)")
+
+    if len(text) >= 15000:
+        score += 8
+        reasons.append("Ayrıntılı gerekçe / uzun metin (+8)")
+    elif len(text) >= 7000:
+        score += 4
+        reasons.append("Orta-uzun gerekçe (+4)")
+
+    if len(arts) >= 3:
+        score += 5
+        reasons.append("Birden fazla TCK/CMK maddesi tartışılıyor (+5)")
+
+    if len(cons) >= 3:
+        score += 5
+        reasons.append("Birden fazla hukukî kavram içeriyor (+5)")
+
+    if dissent["var"]:
+        score += 5
+        reasons.append("Karşı oy / oyçokluğu unsuru (+5)")
+
+    score = max(0, min(100, score))
+
+    if score >= 80:
+        level = "Çok Yüksek"
+    elif score >= 65:
+        level = "Yüksek"
+    elif score >= 50:
+        level = "Orta"
+    else:
+        level = "Sınırlı"
+
+    return {
+        "puan": score,
+        "seviye": level,
+        "gerekceler": reasons
+    }
+
+# ============================================================
+# KARAR ANALİZİ
+# ============================================================
+
+def analyze_decision(text, source_name=""):
+    text = clean(text)
+    meta = metadata(text)
+    arts = articles(text)
+    cons = concepts(text)
+    result, confidence = decision_result(text)
+    favor = favorable_analysis(text, result)
+    summ = summary(text)
+    iss = issues(text)
+    reasoning = reasoning_sections(text)
+    dissent = dissent_analysis(text)
+    precedent = precedent_score(meta, text, cons, arts, dissent)
+
+    title = source_name.strip()
+    if not title:
+        title_parts = [
+            meta["daire"] or "Karar",
+            f"E.{meta['esas']}" if meta["esas"] else "",
+            f"K.{meta['karar']}" if meta["karar"] else "",
+        ]
+        title = " - ".join(x for x in title_parts if x)
+
+    return {
+        "baslik": title,
+        "text": text,
+        "meta": meta,
+        "articles": arts,
+        "article_map": article_map(arts),
+        "concepts": cons,
+        "result": result,
+        "confidence": confidence,
+        "favor": favor,
+        "summary": summ,
+        "issues": iss,
+        "reasoning": reasoning,
+        "dissent": dissent,
+        "precedent": precedent,
+        "year": decision_year(meta),
+        "notes": "",
+        "tags": [],
+    }
+
+# ============================================================
+# VURGULAMA
+# ============================================================
+
 def highlighted(text, terms):
     safe = html.escape(text)
-    for term in sorted(set(t for t in terms if t), key=len, reverse=True):
-        safe = re.sub(re.escape(html.escape(term)),
-                      lambda m: f'<mark class="hit">{m.group(0)}</mark>',
-                      safe, flags=re.I)
+    unique_terms = list(dict.fromkeys(t for t in terms if t))
+    for term in sorted(unique_terms, key=len, reverse=True):
+        safe = re.sub(
+            re.escape(html.escape(term)),
+            lambda m: f'<mark class="hit">{m.group(0)}</mark>',
+            safe,
+            flags=re.I
+        )
     return '<div class="decision">' + safe.replace("\n", "<br>") + "</div>"
 
-def word_report(meta, result, confidence, arts, cons, summ, iss, text):
+# ============================================================
+# WORD
+# ============================================================
+
+def add_analysis_to_doc(doc, item, include_full_text=True):
+    meta = item["meta"]
+
+    doc.add_heading(item["baslik"], 1)
+    doc.add_paragraph(f"Daire/Kurul: {meta['daire'] or '-'}")
+    doc.add_paragraph(f"Esas No: {meta['esas'] or '-'}")
+    doc.add_paragraph(f"Karar No: {meta['karar'] or '-'}")
+    doc.add_paragraph(f"Karar Tarihi: {meta['tarih'] or '-'}")
+    doc.add_paragraph(f"Sonuç: {item['result']} ({item['confidence']})")
+    doc.add_paragraph(f"Lehe/Aleyhe: {item['favor']['yon']}")
+    doc.add_paragraph(
+        f"İçtihat Önemi: {item['precedent']['puan']}/100 - {item['precedent']['seviye']}"
+    )
+
+    doc.add_heading("Kısa Özet", 2)
+    for s in item["summary"] or ["Özet üretilemedi."]:
+        doc.add_paragraph(s)
+
+    doc.add_heading("TCK / CMK Madde Haritası", 2)
+    if item["article_map"]:
+        for code, desc in item["article_map"]:
+            doc.add_paragraph(f"{code} — {desc}", style="List Bullet")
+    else:
+        doc.add_paragraph("Açık madde atfı tespit edilemedi.")
+
+    doc.add_heading("Hukukî Kavramlar", 2)
+    if item["concepts"]:
+        for c in item["concepts"]:
+            doc.add_paragraph(
+                f"{c['kavram']} | Eşleşen: {', '.join(c['eslesen'])}",
+                style="List Bullet"
+            )
+    else:
+        doc.add_paragraph("Belirgin kavram eşleşmesi tespit edilemedi.")
+
+    doc.add_heading("Gerekçe Ayrıştırma", 2)
+    for section, rows in item["reasoning"].items():
+        doc.add_heading(section, 3)
+        if rows:
+            for s in rows:
+                doc.add_paragraph(s, style="List Bullet")
+        else:
+            doc.add_paragraph("Açık biçimde ayrıştırılamadı.")
+
+    doc.add_heading("Karşı Oy / Muhalefet", 2)
+    if item["dissent"]["var"]:
+        doc.add_paragraph("Karşı oy / oyçokluğu unsuru tespit edildi.")
+        for s in item["dissent"]["ozet"]:
+            doc.add_paragraph(s, style="List Bullet")
+    else:
+        doc.add_paragraph("Belirgin karşı oy / muhalefet şerhi tespit edilmedi.")
+
+    if item.get("notes"):
+        doc.add_heading("Kullanıcı Notu", 2)
+        doc.add_paragraph(item["notes"])
+
+    if item.get("tags"):
+        doc.add_heading("Etiketler", 2)
+        doc.add_paragraph(", ".join(item["tags"]))
+
+    if include_full_text:
+        doc.add_heading("Tam Karar Metni", 2)
+        for block in re.split(r"\n{2,}", item["text"]):
+            if block.strip():
+                doc.add_paragraph(block.strip())
+
+def make_single_word(item):
     doc = Document()
     doc.styles["Normal"].font.name = "Arial"
     doc.styles["Normal"].font.size = Pt(11)
-    doc.add_heading("Ceza Kararı Analiz Raporu", 1)
+    doc.add_heading("Ceza Kararı Analiz Raporu", 0)
+    add_analysis_to_doc(doc, item, include_full_text=True)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
 
-    doc.add_heading("Karar Bilgileri", 2)
-    for label, key in [("Daire/Kurul", "daire"), ("Esas No", "esas"),
-                       ("Karar No", "karar"), ("Karar Tarihi", "tarih")]:
-        doc.add_paragraph(f"{label}: {meta[key] or '-'}")
+def make_bulk_word(items, include_full_text=False):
+    doc = Document()
+    doc.styles["Normal"].font.name = "Arial"
+    doc.styles["Normal"].font.size = Pt(11)
+    doc.add_heading("Toplu Ceza Kararı İçtihat Raporu", 0)
+    doc.add_paragraph(f"Toplam karar: {len(items)}")
 
-    doc.add_heading("Karar Sonucu", 2)
-    doc.add_paragraph(f"{result} (tespit güveni: {confidence})")
-
-    doc.add_heading("TCK / CMK Maddeleri", 2)
-    for a in arts or ["Açık madde atfı tespit edilemedi."]:
-        doc.add_paragraph(a, style="List Bullet" if arts else None)
-
-    doc.add_heading("Hukukî Kavramlar", 2)
-    for c in cons or [("Belirgin kavram eşleşmesi tespit edilemedi.", [])]:
-        doc.add_paragraph(c[0], style="List Bullet" if cons else None)
-
-    doc.add_heading("Kısa Özet", 2)
-    for s in summ or ["Özet üretilemedi."]:
-        doc.add_paragraph(s)
-
-    doc.add_heading("Hukukî Sorun / Uyuşmazlık", 2)
-    for s in iss or ["Açık uyuşmazlık cümlesi tespit edilemedi."]:
-        doc.add_paragraph(s, style="List Bullet" if iss else None)
-
-    doc.add_heading("Tam Karar Metni", 2)
-    for block in re.split(r"\n{2,}", text):
-        if block.strip():
-            doc.add_paragraph(block.strip())
+    for i, item in enumerate(items):
+        if i > 0:
+            doc.add_page_break()
+        add_analysis_to_doc(doc, item, include_full_text=include_full_text)
 
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
 
+# ============================================================
+# KARŞILAŞTIRMA
+# ============================================================
+
+def comparison_dataframe(items):
+    rows = []
+    for item in items:
+        rows.append({
+            "Karar": item["baslik"],
+            "Daire/Kurul": item["meta"]["daire"],
+            "Esas": item["meta"]["esas"],
+            "Karar No": item["meta"]["karar"],
+            "Tarih": item["meta"]["tarih"],
+            "Yıl": item["year"],
+            "Sonuç": item["result"],
+            "Lehe/Aleyhe": item["favor"]["yon"],
+            "İçtihat Puanı": item["precedent"]["puan"],
+            "Maddeler": ", ".join(item["articles"]),
+            "Kavramlar": ", ".join(c["kavram"] for c in item["concepts"][:5]),
+            "Karşı Oy": "Var" if item["dissent"]["var"] else "Yok",
+        })
+    return pd.DataFrame(rows)
+
+def common_and_distinct(items):
+    concept_sets = [
+        set(c["kavram"] for c in item["concepts"])
+        for item in items
+    ]
+    article_sets = [set(item["articles"]) for item in items]
+
+    if not items:
+        return set(), set(), set(), set()
+
+    common_concepts = set.intersection(*concept_sets) if concept_sets else set()
+    common_articles = set.intersection(*article_sets) if article_sets else set()
+
+    all_concepts = set.union(*concept_sets) if concept_sets else set()
+    all_articles = set.union(*article_sets) if article_sets else set()
+
+    return (
+        common_concepts,
+        all_concepts - common_concepts,
+        common_articles,
+        all_articles - common_articles,
+    )
+
+# ============================================================
+# CSS
+# ============================================================
+
 st.markdown("""
 <style>
-.block-container{max-width:1750px;padding-top:1.2rem}
-.decision{font-family:Georgia,"Times New Roman",serif;font-size:17px;line-height:1.72;
-height:650px;overflow-y:auto;padding:24px 28px;border:1px solid rgba(128,128,128,.25);
-border-radius:12px;background:rgba(128,128,128,.035)}
-.hit{background:#ffd600;color:#111;text-decoration:underline 2px #ce8b00;
-text-underline-offset:3px;font-weight:650;padding:0 2px}
-div[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.18);border-radius:10px;padding:10px}
+.block-container{max-width:1780px;padding-top:1.15rem}
+.decision{
+  font-family:Georgia,"Times New Roman",serif;
+  font-size:17px;line-height:1.72;height:650px;overflow-y:auto;
+  padding:24px 28px;border:1px solid rgba(128,128,128,.25);
+  border-radius:12px;background:rgba(128,128,128,.035)
+}
+.hit{
+  background:#ffd600;color:#111;text-decoration:underline 2px #ce8b00;
+  text-underline-offset:3px;font-weight:650;padding:0 2px
+}
+div[data-testid="stMetric"]{
+  border:1px solid rgba(128,128,128,.18);border-radius:10px;padding:10px
+}
 </style>
 """, unsafe_allow_html=True)
 
-if "text" not in st.session_state:
-    st.session_state.text = ""
-if "ready" not in st.session_state:
-    st.session_state.ready = False
+# ============================================================
+# SESSION STATE
+# ============================================================
 
-st.title("⚖️ Ceza Kararı Analiz Merkezi")
-st.caption("Yargıtay/UYAP kararlarını yükle, yapılandır, analiz et ve Word raporuna dönüştür.")
+if "basket" not in st.session_state:
+    st.session_state.basket = []
 
-t1, t2 = st.tabs(["📋 Metin Yapıştır", "📂 Dosya Yükle"])
+if "active_single" not in st.session_state:
+    st.session_state.active_single = None
 
-with t1:
-    pasted = st.text_area("Karar metni", value=st.session_state.text, height=250,
-                          placeholder="Kararın tam metnini buraya yapıştır...")
+if "paste_text" not in st.session_state:
+    st.session_state.paste_text = ""
 
-with t2:
-    uploaded = st.file_uploader("PDF, DOCX veya TXT yükle", type=["pdf", "docx", "txt"])
-    if uploaded:
-        extracted = clean(read_upload(uploaded))
-        if extracted:
-            st.success(f"{len(extracted):,} karakter okundu.".replace(",", "."))
-            if st.button("Dosyayı analize aktar", use_container_width=True):
-                st.session_state.text = extracted
-                st.session_state.ready = False
-                st.rerun()
+# ============================================================
+# HEADER
+# ============================================================
+
+st.title("⚖️ Ceza Kararı Analiz Merkezi V2")
+st.caption(
+    "Karar analizi, sepet, karşılaştırma, içtihat çizgisi, filtreleme ve toplu raporlama."
+)
+
+tabs = st.tabs([
+    "🔎 Tek Karar Analizi",
+    "🧺 Karar Sepeti",
+    "⚖️ Karşılaştırma",
+    "📈 İçtihat Çizgisi",
+    "🗂️ Arşiv / Filtre",
+    "📄 Toplu Rapor",
+])
+
+# ============================================================
+# 1) TEK KARAR ANALİZİ
+# ============================================================
+
+with tabs[0]:
+    input1, input2 = st.tabs(["📋 Metin Yapıştır", "📂 Dosya Yükle"])
+
+    with input1:
+        pasted = st.text_area(
+            "Karar metni",
+            value=st.session_state.paste_text,
+            height=240,
+            placeholder="Yargıtay/UYAP kararının tam metnini buraya yapıştır..."
+        )
+
+        custom_title = st.text_input(
+            "Karara özel başlık (isteğe bağlı)",
+            placeholder="Örn: Haksız tahrik - bıçakla yaralama"
+        )
+
+    with input2:
+        uploaded = st.file_uploader(
+            "PDF, DOCX veya TXT yükle",
+            type=["pdf", "docx", "txt"],
+            key="single_upload"
+        )
+
+        if uploaded:
+            extracted = clean(read_upload(uploaded))
+            if extracted:
+                st.success(f"{len(extracted):,} karakter okundu.".replace(",", "."))
+                if st.button("Dosyayı tek karar analizine aktar", use_container_width=True):
+                    st.session_state.paste_text = extracted
+                    st.rerun()
+            else:
+                st.warning("Dosyadan metin çıkarılamadı.")
+
+    a, b = st.columns([5, 1])
+
+    with a:
+        analyse = st.button("🔎 Kararı Analiz Et", type="primary", use_container_width=True)
+
+    with b:
+        if st.button("Temizle", use_container_width=True):
+            st.session_state.paste_text = ""
+            st.session_state.active_single = None
+            st.rerun()
+
+    if analyse:
+        active_text = clean(pasted if pasted.strip() else st.session_state.paste_text)
+
+        if not active_text:
+            st.warning("Önce karar metni yapıştır veya dosya yükle.")
         else:
-            st.warning("Dosyadan metin çıkarılamadı.")
+            st.session_state.paste_text = active_text
+            st.session_state.active_single = analyze_decision(active_text, custom_title)
+            st.rerun()
 
-a, b = st.columns([5, 1])
-with a:
-    analyse = st.button("🔎 Kararı Analiz Et", type="primary", use_container_width=True)
-with b:
-    clear = st.button("Temizle", use_container_width=True)
+    item = st.session_state.active_single
 
-if clear:
-    st.session_state.text = ""
-    st.session_state.ready = False
-    st.rerun()
+    if item:
+        meta = item["meta"]
 
-if analyse:
-    text = clean(pasted if pasted.strip() else st.session_state.text)
-    if not text:
-        st.warning("Önce karar metni yapıştır veya dosya yükle.")
-        st.stop()
-    st.session_state.text = text
-    st.session_state.ready = True
-    st.rerun()
+        st.markdown("---")
+        st.subheader(item["baslik"])
 
-if st.session_state.ready and st.session_state.text:
-    text = st.session_state.text
-    meta = metadata(text)
-    arts = articles(text)
-    cons = concepts(text)
-    result, confidence = decision_result(text)
-    summ = summary(text)
-    iss = issues(text)
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Daire/Kurul", meta["daire"] or "—")
+        m2.metric("Esas", meta["esas"] or "—")
+        m3.metric("Karar", meta["karar"] or "—")
+        m4.metric("Tarih", meta["tarih"] or "—")
+        m5.metric("İçtihat Puanı", f"{item['precedent']['puan']}/100")
 
-    st.markdown("---")
-    st.subheader("Karar Bilgileri")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Daire/Kurul", meta["daire"] or "—")
-    c2.metric("Esas", meta["esas"] or "—")
-    c3.metric("Karar", meta["karar"] or "—")
-    c4.metric("Tarih", meta["tarih"] or "—")
+        left, right = st.columns([.43, .57], gap="large")
 
-    left, right = st.columns([.42, .58], gap="large")
+        with left:
+            st.markdown("### Karar Sonucu")
+            st.success(f"{item['result']} · Güven: {item['confidence']}")
 
-    with left:
-        st.subheader("Analiz")
-        st.markdown("### Karar Sonucu")
-        st.success(result)
-        st.caption(f"Tespit güveni: {confidence}")
+            st.markdown("### Lehe / Aleyhe Analizi")
+            st.info(item["favor"]["yon"])
+            st.caption(
+                f"Lehe skor: {item['favor']['lehe_skor']} · "
+                f"Aleyhe skor: {item['favor']['aleyhe_skor']}"
+            )
 
-        st.markdown("### TCK / CMK Maddeleri")
-        st.write(" • ".join(arts) if arts else "Açık madde atfı tespit edilemedi.")
+            st.markdown("### İçtihat Önemi")
+            st.progress(item["precedent"]["puan"] / 100)
+            st.write(f"**{item['precedent']['seviye']}**")
+            for reason in item["precedent"]["gerekceler"]:
+                st.write("• " + reason)
 
-        st.markdown("### Hukukî Kavramlar")
-        if cons:
-            for label, hits in cons[:12]:
+            st.markdown("### TCK / CMK Madde Haritası")
+            if item["article_map"]:
+                for code, desc in item["article_map"]:
+                    with st.container(border=True):
+                        st.markdown(f"**{code}**")
+                        st.caption(desc)
+            else:
+                st.info("Açık TCK/CMK madde atfı tespit edilemedi.")
+
+            st.markdown("### Hukukî Kavramlar")
+            if item["concepts"]:
+                for c in item["concepts"][:12]:
+                    with st.container(border=True):
+                        st.markdown(f"**{c['kavram']}**")
+                        st.caption("Eşleşen: " + ", ".join(c["eslesen"]))
+            else:
+                st.info("Belirgin kavram eşleşmesi tespit edilemedi.")
+
+            st.markdown("### Karşı Oy / Muhalefet")
+            if item["dissent"]["var"]:
+                st.warning("Karşı oy / oyçokluğu unsuru tespit edildi.")
+                for s in item["dissent"]["ozet"]:
+                    st.write("• " + s)
+            else:
+                st.info("Belirgin karşı oy / muhalefet şerhi tespit edilmedi.")
+
+        with right:
+            st.markdown("### Kısa Özet")
+            for s in item["summary"] or ["Özet üretilemedi."]:
+                st.write("• " + s)
+
+            st.markdown("### Hukukî Sorun / Uyuşmazlık")
+            if item["issues"]:
+                for s in item["issues"]:
+                    st.write("• " + s)
+            else:
+                st.info("Açık uyuşmazlık cümlesi tespit edilemedi.")
+
+            st.markdown("### Gerekçe Ayrıştırma")
+            section_tabs = st.tabs(list(item["reasoning"].keys()))
+            for tab, (section, rows) in zip(section_tabs, item["reasoning"].items()):
+                with tab:
+                    if rows:
+                        for s in rows:
+                            st.write("• " + s)
+                    else:
+                        st.info("Bu bölüm açık biçimde ayrıştırılamadı.")
+
+            st.markdown("### Karar Metni")
+            terms = item["articles"][:]
+            for c in item["concepts"][:10]:
+                terms.append(c["kavram"])
+                terms.extend(c["eslesen"][:3])
+            terms.append(item["result"])
+
+            st.markdown(
+                highlighted(item["text"], terms),
+                unsafe_allow_html=True
+            )
+
+        st.markdown("---")
+        note_col, tag_col = st.columns(2)
+
+        with note_col:
+            note = st.text_area(
+                "Karar notu",
+                value=item.get("notes", ""),
+                key="single_note"
+            )
+
+        with tag_col:
+            tag_text = st.text_input(
+                "Etiketler (virgülle)",
+                value=", ".join(item.get("tags", [])),
+                key="single_tags"
+            )
+
+        item["notes"] = note
+        item["tags"] = [x.strip() for x in tag_text.split(",") if x.strip()]
+
+        d1, d2, d3 = st.columns(3)
+
+        with d1:
+            report = make_single_word(item)
+            e = (meta["esas"] or "Esas").replace("/", "_")
+            k = (meta["karar"] or "Karar").replace("/", "_")
+
+            st.download_button(
+                "⬇️ Analiz Raporunu Word İndir",
+                data=report,
+                file_name=f"Ceza_Karari_Analizi_E_{e}_K_{k}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                use_container_width=True
+            )
+
+        with d2:
+            if st.button("🧺 Karar Sepetine Ekle", use_container_width=True):
+                duplicate = any(
+                    x["meta"]["esas"] == item["meta"]["esas"]
+                    and x["meta"]["karar"] == item["meta"]["karar"]
+                    and x["baslik"] == item["baslik"]
+                    for x in st.session_state.basket
+                )
+
+                if not duplicate:
+                    st.session_state.basket.append(item.copy())
+                    st.success("Karar sepete eklendi.")
+                else:
+                    st.info("Bu karar zaten sepette.")
+
+        with d3:
+            st.download_button(
+                "⬇️ Tam Kararı TXT İndir",
+                data=item["text"].encode("utf-8"),
+                file_name="ceza_karari.txt",
+                mime="text/plain",
+                use_container_width=True
+            )
+
+        with st.expander("📋 Kopyalanabilir tam karar metni"):
+            st.text_area(
+                "Tam metin",
+                value=item["text"],
+                height=500,
+                key="copy_full"
+            )
+
+# ============================================================
+# 2) KARAR SEPETİ
+# ============================================================
+
+with tabs[1]:
+    st.subheader("🧺 Karar Sepeti")
+
+    uploaded_many = st.file_uploader(
+        "Sepete toplu karar ekle (PDF/DOCX/TXT)",
+        type=["pdf", "docx", "txt"],
+        accept_multiple_files=True,
+        key="bulk_upload"
+    )
+
+    if uploaded_many:
+        if st.button("Yüklenen dosyaları sepete analiz ederek ekle", use_container_width=True):
+            added = 0
+            for uploaded in uploaded_many:
+                text = clean(read_upload(uploaded))
+                if not text:
+                    continue
+                item = analyze_decision(text, uploaded.name)
+                st.session_state.basket.append(item)
+                added += 1
+            st.success(f"{added} karar sepete eklendi.")
+            st.rerun()
+
+    st.metric("Sepetteki Karar", len(st.session_state.basket))
+
+    if not st.session_state.basket:
+        st.info("Sepet boş.")
+    else:
+        remove_indexes = []
+
+        for idx, item in enumerate(st.session_state.basket):
+            with st.expander(
+                f"{idx+1}. {item['baslik']} · {item['result']} · "
+                f"{item['precedent']['puan']}/100"
+            ):
+                c1, c2, c3, c4 = st.columns(4)
+                c1.write(f"**Esas:** {item['meta']['esas'] or '—'}")
+                c2.write(f"**Karar:** {item['meta']['karar'] or '—'}")
+                c3.write(f"**Tarih:** {item['meta']['tarih'] or '—'}")
+                c4.write(f"**Yön:** {item['favor']['yon']}")
+
+                new_note = st.text_area(
+                    "Not",
+                    value=item.get("notes", ""),
+                    key=f"note_{idx}"
+                )
+
+                new_tags = st.text_input(
+                    "Etiketler",
+                    value=", ".join(item.get("tags", [])),
+                    key=f"tags_{idx}"
+                )
+
+                st.session_state.basket[idx]["notes"] = new_note
+                st.session_state.basket[idx]["tags"] = [
+                    x.strip() for x in new_tags.split(",") if x.strip()
+                ]
+
+                if st.button("Sepetten Çıkar", key=f"remove_{idx}"):
+                    remove_indexes.append(idx)
+
+        if remove_indexes:
+            for idx in sorted(remove_indexes, reverse=True):
+                st.session_state.basket.pop(idx)
+            st.rerun()
+
+        if st.button("Sepeti Tamamen Temizle"):
+            st.session_state.basket = []
+            st.rerun()
+
+# ============================================================
+# 3) KARŞILAŞTIRMA
+# ============================================================
+
+with tabs[2]:
+    st.subheader("⚖️ Karar Karşılaştırma")
+
+    if len(st.session_state.basket) < 2:
+        st.info("Karşılaştırma için sepete en az 2 karar ekle.")
+    else:
+        labels = [
+            f"{i+1}. {item['baslik']}"
+            for i, item in enumerate(st.session_state.basket)
+        ]
+
+        selected_labels = st.multiselect(
+            "Karşılaştırılacak kararlar (2–10)",
+            labels,
+            default=labels[:min(2, len(labels))]
+        )
+
+        selected_indexes = [
+            labels.index(label)
+            for label in selected_labels[:10]
+        ]
+
+        selected_items = [
+            st.session_state.basket[i]
+            for i in selected_indexes
+        ]
+
+        if len(selected_items) < 2:
+            st.warning("En az 2 karar seç.")
+        else:
+            df = comparison_dataframe(selected_items)
+            st.dataframe(df, use_container_width=True, hide_index=True)
+
+            common_c, distinct_c, common_a, distinct_a = common_and_distinct(selected_items)
+
+            x1, x2 = st.columns(2)
+
+            with x1:
+                st.markdown("### Ortak Unsurlar")
+                st.write("**Ortak Kavramlar:** " + (", ".join(sorted(common_c)) or "Yok"))
+                st.write("**Ortak Maddeler:** " + (", ".join(sorted(common_a)) or "Yok"))
+
+            with x2:
+                st.markdown("### Ayrışan Unsurlar")
+                st.write("**Farklı Kavramlar:** " + (", ".join(sorted(distinct_c)) or "Yok"))
+                st.write("**Farklı Maddeler:** " + (", ".join(sorted(distinct_a)) or "Yok"))
+
+            st.markdown("### Gerekçe Karşılaştırması")
+            for item in selected_items:
+                with st.expander(item["baslik"]):
+                    for section, rows in item["reasoning"].items():
+                        st.markdown(f"**{section}**")
+                        if rows:
+                            for s in rows[:4]:
+                                st.write("• " + s)
+                        else:
+                            st.caption("Açık biçimde ayrıştırılamadı.")
+
+# ============================================================
+# 4) İÇTİHAT ÇİZGİSİ
+# ============================================================
+
+with tabs[3]:
+    st.subheader("📈 İçtihat Çizgisi")
+
+    if len(st.session_state.basket) < 2:
+        st.info("İçtihat çizgisi için sepete en az 2 karar ekle.")
+    else:
+        concept_options = sorted({
+            c["kavram"]
+            for item in st.session_state.basket
+            for c in item["concepts"]
+        })
+
+        chosen_concept = st.selectbox(
+            "Konu / Kavram",
+            ["Tümü"] + concept_options
+        )
+
+        timeline_items = []
+
+        for item in st.session_state.basket:
+            if chosen_concept != "Tümü":
+                item_concepts = {c["kavram"] for c in item["concepts"]}
+                if chosen_concept not in item_concepts:
+                    continue
+
+            timeline_items.append(item)
+
+        timeline_items.sort(
+            key=lambda x: (
+                x["year"] if x["year"] is not None else 9999,
+                x["meta"]["tarih"] or ""
+            )
+        )
+
+        if not timeline_items:
+            st.info("Bu kavram için sepette karar bulunamadı.")
+        else:
+            timeline_df = comparison_dataframe(timeline_items)
+            st.dataframe(
+                timeline_df[
+                    ["Yıl", "Tarih", "Daire/Kurul", "Esas", "Karar No",
+                     "Sonuç", "Lehe/Aleyhe", "İçtihat Puanı"]
+                ],
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Kronolojik İçtihat Akışı")
+            for item in timeline_items:
+                year = item["year"] or "Tarih?"
                 with st.container(border=True):
-                    st.markdown(f"**{label}**")
-                    st.caption("Eşleşen: " + ", ".join(hits))
+                    st.markdown(f"**{year} — {item['baslik']}**")
+                    st.write(
+                        f"Sonuç: **{item['result']}** · "
+                        f"Yön: **{item['favor']['yon']}** · "
+                        f"Önem: **{item['precedent']['puan']}/100**"
+                    )
+                    if item["summary"]:
+                        st.caption(item["summary"][-1])
+
+            # Yaklaşım değişikliği için basit sinyal
+            result_sequence = [x["result"] for x in timeline_items]
+            direction_sequence = [x["favor"]["yon"] for x in timeline_items]
+
+            if len(set(result_sequence)) > 1 or len(set(direction_sequence)) > 1:
+                st.warning(
+                    "Kronolojik kararlar arasında sonuç veya lehe/aleyhe yön bakımından "
+                    "farklılaşma tespit edildi. Bu durum içtihat yaklaşımında ayrışma/değişim "
+                    "olabileceğine işaret eder; metinler birlikte incelenmelidir."
+                )
+            else:
+                st.success(
+                    "Seçili kararlar sonuç ve yön bakımından görece tutarlı bir çizgi gösteriyor."
+                )
+
+# ============================================================
+# 5) ARŞİV / FİLTRE
+# ============================================================
+
+with tabs[4]:
+    st.subheader("🗂️ Karar Arşivi ve Filtreleme")
+
+    if not st.session_state.basket:
+        st.info("Arşiv için önce kararları sepete ekle.")
+    else:
+        search_text = st.text_input(
+            "Arşivde ara",
+            placeholder="Örn: TCK 29, haksız tahrik, bozma, Ceza Genel Kurulu"
+        )
+
+        col1, col2, col3 = st.columns(3)
+
+        results_filter = sorted(set(item["result"] for item in st.session_state.basket))
+        chambers = sorted(set(item["meta"]["daire"] for item in st.session_state.basket if item["meta"]["daire"]))
+        article_options = sorted(set(a for item in st.session_state.basket for a in item["articles"]))
+
+        with col1:
+            result_filter = st.multiselect("Sonuç", results_filter)
+
+        with col2:
+            chamber_filter = st.multiselect("Daire/Kurul", chambers)
+
+        with col3:
+            article_filter = st.multiselect("TCK/CMK Maddesi", article_options)
+
+        tag_filter = st.text_input("Etiket filtresi", placeholder="Örn: sanık lehine")
+
+        filtered = []
+
+        for item in st.session_state.basket:
+            haystack = " ".join([
+                item["baslik"],
+                item["text"],
+                item["result"],
+                item["favor"]["yon"],
+                " ".join(item["articles"]),
+                " ".join(c["kavram"] for c in item["concepts"]),
+                " ".join(item.get("tags", [])),
+                item.get("notes", ""),
+            ]).lower()
+
+            if search_text and search_text.lower() not in haystack:
+                continue
+
+            if result_filter and item["result"] not in result_filter:
+                continue
+
+            if chamber_filter and item["meta"]["daire"] not in chamber_filter:
+                continue
+
+            if article_filter and not set(article_filter).issubset(set(item["articles"])):
+                continue
+
+            if tag_filter and tag_filter.lower() not in " ".join(item.get("tags", [])).lower():
+                continue
+
+            filtered.append(item)
+
+        st.metric("Filtre Sonucu", len(filtered))
+
+        if filtered:
+            st.dataframe(
+                comparison_dataframe(filtered),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            for item in filtered:
+                with st.expander(item["baslik"]):
+                    st.write("**Özet:**")
+                    for s in item["summary"][:4]:
+                        st.write("• " + s)
+                    if item.get("notes"):
+                        st.write("**Not:** " + item["notes"])
+                    if item.get("tags"):
+                        st.write("**Etiketler:** " + ", ".join(item["tags"]))
+
+# ============================================================
+# 6) TOPLU RAPOR
+# ============================================================
+
+with tabs[5]:
+    st.subheader("📄 Toplu Word Raporu")
+
+    if not st.session_state.basket:
+        st.info("Toplu rapor için sepete karar ekle.")
+    else:
+        labels = [
+            f"{i+1}. {item['baslik']}"
+            for i, item in enumerate(st.session_state.basket)
+        ]
+
+        selected_report_labels = st.multiselect(
+            "Rapora eklenecek kararlar",
+            labels,
+            default=labels
+        )
+
+        include_full = st.checkbox(
+            "Tam karar metinlerini de rapora ekle",
+            value=False,
+            help="Çok sayıda uzun karar seçildiğinde Word dosyası oldukça büyüyebilir."
+        )
+
+        selected_report_items = [
+            st.session_state.basket[labels.index(label)]
+            for label in selected_report_labels
+        ]
+
+        if selected_report_items:
+            bulk = make_bulk_word(
+                selected_report_items,
+                include_full_text=include_full
+            )
+
+            st.download_button(
+                "⬇️ Toplu İçtihat Raporunu Word İndir",
+                data=bulk,
+                file_name="Toplu_Ceza_Ictihat_Raporu.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                use_container_width=True
+            )
+
+            st.caption(
+                f"{len(selected_report_items)} karar rapora dahil edilecek."
+            )
         else:
-            st.info("Belirgin kavram eşleşmesi tespit edilemedi.")
+            st.warning("En az bir karar seç.")
 
-        st.markdown("### Hukukî Sorun / Uyuşmazlık")
-        if iss:
-            for s in iss:
-                st.write("• " + s)
-        else:
-            st.info("Açık uyuşmazlık cümlesi tespit edilemedi.")
-
-        st.markdown("### Kısa Özet")
-        if summ:
-            for s in summ:
-                st.write("• " + s)
-
-    with right:
-        st.subheader("Karar Metni")
-        terms = arts[:]
-        for label, hits in cons[:10]:
-            terms.append(label)
-            terms.extend(hits[:3])
-        terms.append(result)
-        st.markdown(highlighted(text, terms), unsafe_allow_html=True)
-
-    st.markdown("---")
-    st.subheader("Dışa Aktarma")
-    report = word_report(meta, result, confidence, arts, cons, summ, iss, text)
-    e = (meta["esas"] or "Esas").replace("/", "_")
-    k = (meta["karar"] or "Karar").replace("/", "_")
-
-    d1, d2 = st.columns(2)
-    with d1:
-        st.download_button("⬇️ Analiz Raporunu Word İndir", report,
-                           file_name=f"Ceza_Karari_Analizi_E_{e}_K_{k}.docx",
-                           mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                           use_container_width=True)
-    with d2:
-        st.download_button("⬇️ Tam Kararı TXT İndir", text.encode("utf-8"),
-                           file_name="ceza_karari.txt", mime="text/plain",
-                           use_container_width=True)
-
-    with st.expander("📋 Kopyalanabilir tam karar metni"):
-        st.text_area("Tam metin", value=text, height=500, key="copy_full")
-
-with st.expander("🚀 Sonraki modüller"):
-    st.markdown("""
-- **Karar Sepeti**
-- **2–10 Karar Karşılaştırma**
-- **Benzer İçtihat Analizi**
-- **İçtihat Çizgisi**
-- **Lehe / Aleyhe Analiz**
-- **Toplu Word Raporu**
-- **Not ve Etiket Sistemi**
-- **Gelişmiş AI hukukî analiz katmanı**
-""")
+st.markdown("---")
+st.caption(
+    "Not: Özet, lehe/aleyhe yön, emsal önem puanı ve gerekçe ayrıştırma bu sürümde "
+    "kural tabanlı/heuristik analizdir; nihai hukukî değerlendirme yerine geçmez."
+)
