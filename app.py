@@ -1,6 +1,9 @@
 import io
 import re
 import html
+import os
+import json
+import hashlib
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -9,6 +12,7 @@ import streamlit as st
 from docx import Document
 from docx.shared import Pt
 from pypdf import PdfReader
+from openai import OpenAI
 
 
 # ============================================================
@@ -16,7 +20,7 @@ from pypdf import PdfReader
 # ============================================================
 
 st.set_page_config(
-    page_title="Ceza Kararı Analiz Merkezi V2",
+    page_title="Ceza Kararı Analiz Merkezi V3",
     page_icon="⚖️",
     layout="wide",
 )
@@ -686,6 +690,239 @@ def common_and_distinct(items):
         all_articles - common_articles,
     )
 
+
+# ============================================================
+# OPENAI / AI HUKUKİ ANALİZ
+# ============================================================
+
+def get_openai_settings():
+    api_key = ""
+    model = "gpt-5.6"
+    try:
+        api_key = st.secrets.get("OPENAI_API_KEY", "")
+        model = st.secrets.get("OPENAI_MODEL", model)
+    except Exception:
+        pass
+    if not api_key:
+        api_key = os.getenv("OPENAI_API_KEY", "")
+    model = os.getenv("OPENAI_MODEL", model)
+    return api_key, model
+
+
+def openai_client():
+    api_key, _ = get_openai_settings()
+    if not api_key:
+        return None
+    return OpenAI(api_key=api_key)
+
+
+def decision_fingerprint(item):
+    raw = "|".join([
+        item.get("baslik", ""),
+        item.get("meta", {}).get("esas", ""),
+        item.get("meta", {}).get("karar", ""),
+        item.get("text", "")[:120000],
+    ])
+    return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def parse_json_response(text):
+    text = str(text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        return json.loads(text)
+    except Exception:
+        match = re.search(r"\{.*\}", text, flags=re.S)
+        if not match:
+            raise ValueError("AI yanıtı geçerli JSON biçiminde çözümlenemedi.")
+        return json.loads(match.group(0))
+
+
+def ai_single_analysis(item):
+    client = openai_client()
+    if client is None:
+        raise RuntimeError("OPENAI_API_KEY tanımlı değil.")
+
+    _, model = get_openai_settings()
+    text = item["text"][:120000]
+
+    instructions = (
+        "Sen Türk ceza hukuku ve ceza muhakemesi kararlarını inceleyen bir hukukî analiz yardımcısısın. "
+        "Yalnızca verilen karar metnine dayan. Metinde bulunmayan olay, madde, gerekçe veya içtihat uydurma. "
+        "Bir husus açık değilse 'Karar metninden açıkça belirlenemiyor' de. "
+        "Çıktıyı yalnızca geçerli JSON olarak üret; markdown kod bloğu kullanma."
+    )
+
+    prompt = (
+        "Aşağıdaki ceza kararını analiz et.\n\n"
+        f"Başlık: {item['baslik']}\n"
+        f"Daire/Kurul: {item['meta']['daire']}\n"
+        f"Esas: {item['meta']['esas']}\n"
+        f"Karar: {item['meta']['karar']}\n"
+        f"Tarih: {item['meta']['tarih']}\n\n"
+        "KARAR METNİ:\n" + text + "\n\n"
+        "Şu JSON şemasını eksiksiz doldur:\n"
+        '{"olay_ozeti":"","temel_hukuki_sorun":"",'
+        '"sanik_veya_taraf_iddialari":[""],'
+        '"yerel_mahkeme_yaklasimi":"",'
+        '"yargitay_degerlendirmesi":"",'
+        '"bozma_onama_nedeni":"",'
+        '"uygulanan_maddeler_ve_rolleri":[{"madde":"","rol":""}],'
+        '"sanik_lehine_unsurlar":[""],'
+        '"sanik_aleyhine_unsurlar":[""],'
+        '"emsal_ilke":"",'
+        '"hangi_durumlarda_kullanilabilir":[""],'
+        '"olasi_hukuki_argumanlar":[""],'
+        '"tartismali_veya_zayif_noktalar":[""],'
+        '"karsi_oy_analizi":"",'
+        '"sonuc_ve_pratik_anlam":"",'
+        '"guven_notu":""}'
+    )
+
+    response = client.responses.create(
+        model=model,
+        instructions=instructions,
+        input=prompt,
+    )
+    return parse_json_response(response.output_text)
+
+
+def ai_comparison_synthesis(items):
+    client = openai_client()
+    if client is None:
+        raise RuntimeError("OPENAI_API_KEY tanımlı değil.")
+
+    _, model = get_openai_settings()
+    blocks = []
+    for i, item in enumerate(items[:10], 1):
+        block = (
+            f"KARAR {i}\n"
+            f"Başlık: {item['baslik']}\n"
+            f"Daire/Kurul: {item['meta']['daire']}\n"
+            f"Esas/Karar: {item['meta']['esas']} / {item['meta']['karar']}\n"
+            f"Tarih: {item['meta']['tarih']}\n"
+            "Metin:\n" + item['text'][:50000]
+        )
+        blocks.append(block)
+
+    instructions = (
+        "Yalnızca sağlanan Yargıtay/UYAP karar metinlerine dayanarak karşılaştırmalı içtihat sentezi yap. "
+        "Kararlarda bulunmayan bir kural veya olayı uydurma. Ayrışma yoksa ayrışma varmış gibi gösterme. "
+        "Çıktıyı yalnızca geçerli JSON olarak üret."
+    )
+
+    schema = (
+        '{"ortak_hukuki_sorun":"",'
+        '"ortak_ictihat_ilkeleri":[""],'
+        '"ortak_madde_yaklasimi":[""],'
+        '"kararlar_arasi_ayrisma":[""],'
+        '"kronolojik_yaklasim_degisimleri":[""],'
+        '"lehe_aleyhe_farkliliklar":[""],'
+        '"emsal_acisindan_en_guclu_karar":{"karar":"","neden":""},'
+        '"birlikte_kullanilabilecek_argumanlar":[""],'
+        '"dikkat_edilmesi_gereken_sinirlar":[""],'
+        '"genel_sentez":""}'
+    )
+    prompt = (
+        "Aşağıdaki kararları birlikte incele ve karşılaştırmalı içtihat sentezi üret.\n\n"
+        + "\n\n".join(blocks)
+        + "\n\nŞu JSON şemasını doldur:\n"
+        + schema
+    )
+
+    response = client.responses.create(
+        model=model,
+        instructions=instructions,
+        input=prompt,
+    )
+    return parse_json_response(response.output_text)
+
+
+def ai_analysis_word(item, analysis):
+    doc = Document()
+    doc.styles["Normal"].font.name = "Arial"
+    doc.styles["Normal"].font.size = Pt(11)
+    doc.add_heading("AI Hukukî Karar Analizi", 0)
+    doc.add_paragraph(item["baslik"])
+
+    scalar_sections = [
+        ("Olay Özeti", "olay_ozeti"),
+        ("Temel Hukukî Sorun", "temel_hukuki_sorun"),
+        ("Yerel Mahkeme Yaklaşımı", "yerel_mahkeme_yaklasimi"),
+        ("Yargıtay Değerlendirmesi", "yargitay_degerlendirmesi"),
+        ("Bozma / Onama Nedeni", "bozma_onama_nedeni"),
+        ("Emsal İlke", "emsal_ilke"),
+        ("Karşı Oy Analizi", "karsi_oy_analizi"),
+        ("Sonuç ve Pratik Anlam", "sonuc_ve_pratik_anlam"),
+        ("Güven Notu", "guven_notu"),
+    ]
+    for title, key in scalar_sections:
+        doc.add_heading(title, 2)
+        doc.add_paragraph(str(analysis.get(key) or "Karar metninden açıkça belirlenemiyor."))
+
+    list_sections = [
+        ("Sanık / Taraf İddiaları", "sanik_veya_taraf_iddialari"),
+        ("Sanık Lehine Unsurlar", "sanik_lehine_unsurlar"),
+        ("Sanık Aleyhine Unsurlar", "sanik_aleyhine_unsurlar"),
+        ("Kullanım Alanları", "hangi_durumlarda_kullanilabilir"),
+        ("Olası Hukukî Argümanlar", "olasi_hukuki_argumanlar"),
+        ("Tartışmalı / Zayıf Noktalar", "tartismali_veya_zayif_noktalar"),
+    ]
+    for title, key in list_sections:
+        doc.add_heading(title, 2)
+        for value in analysis.get(key) or []:
+            doc.add_paragraph(str(value), style="List Bullet")
+
+    doc.add_heading("Uygulanan Maddeler ve Rolleri", 2)
+    for entry in analysis.get("uygulanan_maddeler_ve_rolleri") or []:
+        doc.add_paragraph(
+            f"{entry.get('madde','')} — {entry.get('rol','')}",
+            style="List Bullet"
+        )
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def ai_synthesis_word(synthesis):
+    doc = Document()
+    doc.styles["Normal"].font.name = "Arial"
+    doc.styles["Normal"].font.size = Pt(11)
+    doc.add_heading("AI Karşılaştırmalı İçtihat Sentezi", 0)
+
+    doc.add_heading("Ortak Hukukî Sorun", 2)
+    doc.add_paragraph(str(synthesis.get("ortak_hukuki_sorun") or "-"))
+
+    list_sections = [
+        ("Ortak İçtihat İlkeleri", "ortak_ictihat_ilkeleri"),
+        ("Ortak Madde Yaklaşımı", "ortak_madde_yaklasimi"),
+        ("Kararlar Arası Ayrışma", "kararlar_arasi_ayrisma"),
+        ("Kronolojik Yaklaşım Değişimleri", "kronolojik_yaklasim_degisimleri"),
+        ("Lehe / Aleyhe Farklılıklar", "lehe_aleyhe_farkliliklar"),
+        ("Birlikte Kullanılabilecek Argümanlar", "birlikte_kullanilabilecek_argumanlar"),
+        ("Dikkat Edilmesi Gereken Sınırlar", "dikkat_edilmesi_gereken_sinirlar"),
+    ]
+    for title, key in list_sections:
+        doc.add_heading(title, 2)
+        for value in synthesis.get(key) or []:
+            doc.add_paragraph(str(value), style="List Bullet")
+
+    strongest = synthesis.get("emsal_acisindan_en_guclu_karar") or {}
+    doc.add_heading("Emsal Açısından En Güçlü Karar", 2)
+    doc.add_paragraph(f"Karar: {strongest.get('karar','-')}")
+    doc.add_paragraph(f"Neden: {strongest.get('neden','-')}")
+
+    doc.add_heading("Genel Sentez", 2)
+    doc.add_paragraph(str(synthesis.get("genel_sentez") or "-"))
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 # ============================================================
 # CSS
 # ============================================================
@@ -722,13 +959,19 @@ if "active_single" not in st.session_state:
 if "paste_text" not in st.session_state:
     st.session_state.paste_text = ""
 
+if "ai_single_results" not in st.session_state:
+    st.session_state.ai_single_results = {}
+
+if "ai_synthesis_results" not in st.session_state:
+    st.session_state.ai_synthesis_results = {}
+
 # ============================================================
 # HEADER
 # ============================================================
 
-st.title("⚖️ Ceza Kararı Analiz Merkezi V2")
+st.title("⚖️ Ceza Kararı Analiz Merkezi V3")
 st.caption(
-    "Karar analizi, sepet, karşılaştırma, içtihat çizgisi, filtreleme ve toplu raporlama."
+    "Karar analizi, sepet, karşılaştırma, içtihat çizgisi, filtreleme, toplu raporlama ve AI hukukî analiz."
 )
 
 tabs = st.tabs([
@@ -738,6 +981,7 @@ tabs = st.tabs([
     "📈 İçtihat Çizgisi",
     "🗂️ Arşiv / Filtre",
     "📄 Toplu Rapor",
+    "🤖 AI Hukukî Analiz",
 ])
 
 # ============================================================
@@ -1308,8 +1552,213 @@ with tabs[5]:
         else:
             st.warning("En az bir karar seç.")
 
+
+# ============================================================
+# 7) AI HUKUKİ ANALİZ
+# ============================================================
+
+with tabs[6]:
+    st.subheader("🤖 AI Hukukî Analiz")
+    api_key, model_name = get_openai_settings()
+
+    if not api_key:
+        st.warning(
+            "AI katmanı hazır, ancak OPENAI_API_KEY henüz Streamlit Secrets içinde tanımlı değil."
+        )
+        st.code('OPENAI_API_KEY = "sk-..."\nOPENAI_MODEL = "gpt-5.6"', language="toml")
+        st.caption("API anahtarını GitHub koduna veya requirements.txt dosyasına yazma.")
+    else:
+        st.success(f"AI bağlantısı hazır · Model: {model_name}")
+
+    ai_mode = st.radio(
+        "AI çalışma modu",
+        ["Tek Karar Derin Analiz", "2–10 Karar İçtihat Sentezi"],
+        horizontal=True
+    )
+
+    if ai_mode == "Tek Karar Derin Analiz":
+        choices = []
+        choice_map = {}
+
+        if st.session_state.active_single:
+            label = "Aktif Tek Karar — " + st.session_state.active_single["baslik"]
+            choices.append(label)
+            choice_map[label] = st.session_state.active_single
+
+        for i, item in enumerate(st.session_state.basket):
+            label = f"Sepet {i+1} — {item['baslik']}"
+            choices.append(label)
+            choice_map[label] = item
+
+        if not choices:
+            st.info("Önce Tek Karar Analizi bölümünde bir karar analiz et veya sepete karar ekle.")
+        else:
+            chosen = st.selectbox("AI ile analiz edilecek karar", choices)
+            item = choice_map[chosen]
+            fingerprint = decision_fingerprint(item)
+
+            if st.button(
+                "🤖 AI ile Derin Hukukî Analiz Et",
+                type="primary",
+                use_container_width=True
+            ):
+                if not api_key:
+                    st.error("Önce Streamlit Secrets içine OPENAI_API_KEY eklenmeli.")
+                else:
+                    try:
+                        with st.spinner("Karar anlam düzeyinde analiz ediliyor..."):
+                            st.session_state.ai_single_results[fingerprint] = ai_single_analysis(item)
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"AI analizi tamamlanamadı: {type(exc).__name__}: {exc}")
+
+            analysis = st.session_state.ai_single_results.get(fingerprint)
+
+            if analysis:
+                st.markdown("### Olay ve Hukukî Sorun")
+                st.write("**Olay Özeti:**", analysis.get("olay_ozeti", "-"))
+                st.write("**Temel Hukukî Sorun:**", analysis.get("temel_hukuki_sorun", "-"))
+
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.markdown("### Yerel Mahkeme")
+                    st.write(analysis.get("yerel_mahkeme_yaklasimi", "-"))
+                with c2:
+                    st.markdown("### Yargıtay Değerlendirmesi")
+                    st.write(analysis.get("yargitay_degerlendirmesi", "-"))
+
+                st.markdown("### Bozma / Onama Nedeni")
+                st.info(analysis.get("bozma_onama_nedeni", "-"))
+
+                st.markdown("### Uygulanan Maddeler ve Karardaki Rolleri")
+                for entry in analysis.get("uygulanan_maddeler_ve_rolleri") or []:
+                    with st.container(border=True):
+                        st.markdown(f"**{entry.get('madde','—')}**")
+                        st.write(entry.get("rol", ""))
+
+                l1, l2 = st.columns(2)
+                with l1:
+                    st.markdown("### Sanık Lehine Unsurlar")
+                    for value in analysis.get("sanik_lehine_unsurlar") or []:
+                        st.write("• " + str(value))
+                with l2:
+                    st.markdown("### Sanık Aleyhine Unsurlar")
+                    for value in analysis.get("sanik_aleyhine_unsurlar") or []:
+                        st.write("• " + str(value))
+
+                st.markdown("### Emsal İlke")
+                st.success(analysis.get("emsal_ilke", "-"))
+
+                st.markdown("### Bu Karar Hangi Durumlarda Kullanılabilir?")
+                for value in analysis.get("hangi_durumlarda_kullanilabilir") or []:
+                    st.write("• " + str(value))
+
+                st.markdown("### Olası Hukukî Argümanlar")
+                for value in analysis.get("olasi_hukuki_argumanlar") or []:
+                    st.write("• " + str(value))
+
+                st.markdown("### Tartışmalı / Zayıf Noktalar")
+                for value in analysis.get("tartismali_veya_zayif_noktalar") or []:
+                    st.write("• " + str(value))
+
+                st.markdown("### Karşı Oy Analizi")
+                st.write(analysis.get("karsi_oy_analizi", "-"))
+
+                st.markdown("### Sonuç ve Pratik Anlam")
+                st.write(analysis.get("sonuc_ve_pratik_anlam", "-"))
+                st.caption("AI güven notu: " + str(analysis.get("guven_notu", "-")))
+
+                ai_doc = ai_analysis_word(item, analysis)
+                st.download_button(
+                    "⬇️ AI Hukukî Analizini Word İndir",
+                    data=ai_doc,
+                    file_name="AI_Hukuki_Karar_Analizi.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    use_container_width=True
+                )
+
+    else:
+        if len(st.session_state.basket) < 2:
+            st.info("AI içtihat sentezi için sepette en az 2 karar olmalı.")
+        else:
+            labels = [
+                f"{i+1}. {item['baslik']}"
+                for i, item in enumerate(st.session_state.basket)
+            ]
+            selected_labels = st.multiselect(
+                "Senteze dahil edilecek kararlar (2–10)",
+                labels,
+                default=labels[:min(3, len(labels))]
+            )
+            selected_items = [
+                st.session_state.basket[labels.index(label)]
+                for label in selected_labels[:10]
+            ]
+
+            synthesis_key = ""
+            if selected_items:
+                synthesis_key = hashlib.sha256(
+                    "|".join(decision_fingerprint(x) for x in selected_items).encode("utf-8")
+                ).hexdigest()[:24]
+
+            if st.button(
+                "🧠 AI İçtihat Sentezi Oluştur",
+                type="primary",
+                use_container_width=True
+            ):
+                if len(selected_items) < 2:
+                    st.warning("En az 2 karar seç.")
+                elif not api_key:
+                    st.error("Önce Streamlit Secrets içine OPENAI_API_KEY eklenmeli.")
+                else:
+                    try:
+                        with st.spinner("Kararlar birlikte karşılaştırılıyor..."):
+                            st.session_state.ai_synthesis_results[synthesis_key] = ai_comparison_synthesis(selected_items)
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"AI içtihat sentezi tamamlanamadı: {type(exc).__name__}: {exc}")
+
+            synthesis = st.session_state.ai_synthesis_results.get(synthesis_key)
+
+            if synthesis:
+                st.markdown("### Ortak Hukukî Sorun")
+                st.write(synthesis.get("ortak_hukuki_sorun", "-"))
+
+                sections = [
+                    ("Ortak İçtihat İlkeleri", "ortak_ictihat_ilkeleri"),
+                    ("Ortak Madde Yaklaşımı", "ortak_madde_yaklasimi"),
+                    ("Kararlar Arası Ayrışma", "kararlar_arasi_ayrisma"),
+                    ("Kronolojik Yaklaşım Değişimleri", "kronolojik_yaklasim_degisimleri"),
+                    ("Lehe / Aleyhe Farklılıklar", "lehe_aleyhe_farkliliklar"),
+                    ("Birlikte Kullanılabilecek Argümanlar", "birlikte_kullanilabilecek_argumanlar"),
+                    ("Dikkat Edilmesi Gereken Sınırlar", "dikkat_edilmesi_gereken_sinirlar"),
+                ]
+                for title, key in sections:
+                    st.markdown(f"### {title}")
+                    values = synthesis.get(key) or []
+                    if values:
+                        for value in values:
+                            st.write("• " + str(value))
+                    else:
+                        st.caption("Belirgin unsur tespit edilmedi.")
+
+                strongest = synthesis.get("emsal_acisindan_en_guclu_karar") or {}
+                st.markdown("### Emsal Açısından En Güçlü Karar")
+                st.success(strongest.get("karar", "-"))
+                st.write(strongest.get("neden", "-"))
+
+                st.markdown("### Genel Sentez")
+                st.write(synthesis.get("genel_sentez", "-"))
+
+                syn_doc = ai_synthesis_word(synthesis)
+                st.download_button(
+                    "⬇️ AI İçtihat Sentezini Word İndir",
+                    data=syn_doc,
+                    file_name="AI_Karsilastirmali_Ictihat_Sentezi.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    use_container_width=True
+                )
+
+
 st.markdown("---")
-st.caption(
-    "Not: Özet, lehe/aleyhe yön, emsal önem puanı ve gerekçe ayrıştırma bu sürümde "
-    "kural tabanlı/heuristik analizdir; nihai hukukî değerlendirme yerine geçmez."
-)
+st.caption("Not: Kural tabanlı ve AI analizleri yardımcı niteliktedir; nihai hukukî değerlendirme yerine geçmez.")
